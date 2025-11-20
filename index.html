@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Brick Builder 3D</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f0f0f0;
+            user-select: none;
+        }
+
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            display: block;
+        }
+
+        /* UI Overlay */
+        #ui {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background: rgba(255, 255, 255, 0.9);
+            padding: 15px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            max-width: 200px;
+        }
+
+        h1 {
+            margin: 0 0 5px 0;
+            font-size: 1.2rem;
+            color: #333;
+        }
+
+        p {
+            margin: 0;
+            font-size: 0.85rem;
+            color: #666;
+        }
+
+        .label {
+            font-size: 0.8rem;
+            font-weight: bold;
+            color: #444;
+            margin-top: 5px;
+        }
+
+        /* Color Palette */
+        .palette {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 8px;
+        }
+
+        .color-btn {
+            width: 30px;
+            height: 30px;
+            border-radius: 50%;
+            border: 2px solid transparent;
+            cursor: pointer;
+            transition: transform 0.1s, border-color 0.1s;
+        }
+
+        .color-btn:hover {
+            transform: scale(1.1);
+        }
+
+        .color-btn.active {
+            border-color: #333;
+            box-shadow: 0 0 0 2px white inset;
+            transform: scale(1.1);
+        }
+
+        /* Tools */
+        .tools {
+            display: flex;
+            gap: 5px;
+        }
+
+        .tool-btn {
+            flex: 1;
+            padding: 8px;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: bold;
+            font-size: 0.9rem;
+            background: #e0e0e0;
+            color: #333;
+            transition: background 0.2s;
+        }
+
+        .tool-btn.active {
+            background: #3b82f6;
+            color: white;
+        }
+
+        .tool-btn.delete-mode.active {
+            background: #ef4444;
+            color: white;
+        }
+
+        #controls-hint {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0,0,0,0.6);
+            color: white;
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-size: 0.9rem;
+            pointer-events: none;
+        }
+        
+        /* Loading */
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 1.5rem;
+            font-weight: bold;
+            color: #333;
+            pointer-events: none;
+            transition: opacity 0.5s;
+        }
+    </style>
+    <!-- Import Map for Three.js modules -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="loading">Loading Bricks...</div>
+
+    <div id="ui">
+        <h1>Brick Builder</h1>
+        <p>Build your masterpiece.</p>
+        
+        <div class="label">Tools</div>
+        <div class="tools">
+            <button id="btn-build" class="tool-btn active">Build</button>
+            <button id="btn-delete" class="tool-btn delete-mode">Delete</button>
+        </div>
+        <div class="tools">
+             <button id="btn-clear" class="tool-btn" style="background: #fca5a5; margin-top:5px;">Clear All</button>
+        </div>
+
+        <div class="label">Colors</div>
+        <div class="palette" id="palette">
+            <!-- Colors injected by JS -->
+        </div>
+    </div>
+
+    <div id="controls-hint">
+        Left Click: Action • Right Click/Drag: Rotate • Scroll: Zoom
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // --- Configuration ---
+        const GRID_SIZE = 1000;
+        const GRID_DIVISIONS = 20; // 50 units per square
+        const BRICK_SIZE = 50;
+        
+        const COLORS = [
+            0xdc2626, // Red
+            0x2563eb, // Blue
+            0x16a34a, // Green
+            0xeab308, // Yellow
+            0xf97316, // Orange
+            0x9333ea, // Purple
+            0xffffff, // White
+            0x1f2937  // Black/Grey
+        ];
+
+        // --- State ---
+        let isDeleteMode = false;
+        let selectedColor = COLORS[0];
+        const objects = []; // Objects that can be intersected (plane + bricks)
+        const bricks = []; // Just the bricks
+
+        // --- Scene Setup ---
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xf0f0f0);
+        scene.fog = new THREE.Fog(0xf0f0f0, 500, 3000);
+
+        // Camera
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 1, 10000);
+        camera.position.set(500, 800, 800);
+        camera.lookAt(0, 0, 0);
+
+        // Renderer
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setPixelRatio(window.devicePixelRatio);
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        container.appendChild(renderer.domElement);
+
+        // Controls
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.maxPolarAngle = Math.PI / 2 - 0.05; // Prevent going under the ground
+
+        // --- Lighting ---
+        const ambientLight = new THREE.AmbientLight(0x666666);
+        scene.add(ambientLight);
+
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 1.5);
+        directionalLight.position.set(200, 500, 300);
+        directionalLight.castShadow = true;
+        directionalLight.shadow.mapSize.width = 2048;
+        directionalLight.shadow.mapSize.height = 2048;
+        scene.add(directionalLight);
+
+        // --- Grid / Plane ---
+        const planeGeometry = new THREE.PlaneGeometry(GRID_SIZE, GRID_SIZE);
+        planeGeometry.rotateX(-Math.PI / 2);
+        const planeMaterial = new THREE.ShadowMaterial({ opacity: 0.1, color: 0x000000 }); // Invisible plane for shadows/casting
+        const plane = new THREE.Mesh(planeGeometry, planeMaterial);
+        plane.receiveShadow = true;
+        scene.add(plane);
+        objects.push(plane);
+
+        const gridHelper = new THREE.GridHelper(GRID_SIZE, GRID_DIVISIONS, 0x888888, 0xcccccc);
+        scene.add(gridHelper);
+
+        // --- Brick Geometry (Instancing or Cloning) ---
+        // We construct a "Lego" shape: a box with studs on top
+        function createBrickGeometry() {
+            const geometry = new THREE.BoxGeometry(BRICK_SIZE, BRICK_SIZE, BRICK_SIZE);
+            
+            // Cylinder for the stud
+            const studGeo = new THREE.CylinderGeometry(12, 12, 10, 20);
+            studGeo.translate(0, BRICK_SIZE/2 + 5, 0);
+            
+            // Merge logic manually or just group them (Simpler for now to use Groups)
+            // For performance in a massive app we'd merge geometries, but for this simulation Groups are fine.
+            return { box: geometry, stud: studGeo };
+        }
+
+        const baseGeom = new THREE.BoxGeometry(BRICK_SIZE, BRICK_SIZE, BRICK_SIZE);
+        const studGeom = new THREE.CylinderGeometry(12, 12, 8, 16);
+        studGeom.translate(0, BRICK_SIZE/2 + 4, 0);
+
+        // "Roll-over" helper (The ghost brick)
+        const rollOverMaterial = new THREE.MeshBasicMaterial({ color: 0xff0000, opacity: 0.5, transparent: true });
+        const rollOverMesh = new THREE.Mesh(baseGeom, rollOverMaterial);
+        scene.add(rollOverMesh);
+
+        // --- Interaction Logic ---
+        const raycaster = new THREE.Raycaster();
+        const pointer = new THREE.Vector2();
+        let isShiftDown = false;
+
+        function onPointerMove(event) {
+            pointer.set((event.clientX / window.innerWidth) * 2 - 1, -(event.clientY / window.innerHeight) * 2 + 1);
+
+            raycaster.setFromCamera(pointer, camera);
+            const intersects = raycaster.intersectObjects(objects, false);
+
+            if (intersects.length > 0) {
+                const intersect = intersects[0];
+
+                // Snap to grid
+                rollOverMesh.position.copy(intersect.point).add(intersect.face.normal);
+                rollOverMesh.position.divideScalar(BRICK_SIZE).floor().multiplyScalar(BRICK_SIZE).addScalar(BRICK_SIZE / 2);
+                
+                // Update ghost color based on mode
+                if (isDeleteMode) {
+                    rollOverMesh.material.color.setHex(0xff0000);
+                    rollOverMesh.visible = intersect.object !== plane; // Only show ghost on bricks to delete
+                } else {
+                    rollOverMesh.material.color.setHex(selectedColor);
+                    rollOverMesh.visible = true;
+                }
+            } else {
+                rollOverMesh.visible = false;
+            }
+        }
+
+        function onPointerDown(event) {
+            // Only left click
+            if (event.button !== 0) return;
+            if (event.target.closest('#ui')) return; // Don't click through UI
+
+            pointer.set((event.clientX / window.innerWidth) * 2 - 1, -(event.clientY / window.innerHeight) * 2 + 1);
+            raycaster.setFromCamera(pointer, camera);
+            const intersects = raycaster.intersectObjects(objects, false);
+
+            if (intersects.length > 0) {
+                const intersect = intersects[0];
+
+                if (isDeleteMode) {
+                    // Delete Mode
+                    if (intersect.object !== plane) {
+                        scene.remove(intersect.object.parent); // Remove the Group
+                        objects.splice(objects.indexOf(intersect.object), 1);
+                        bricks.splice(bricks.indexOf(intersect.object.parent), 1);
+                    }
+                } else {
+                    // Build Mode
+                    const brickGroup = new THREE.Group();
+                    
+                    // Create Material
+                    const material = new THREE.MeshStandardMaterial({ color: selectedColor, roughness: 0.2, metalness: 0.1 });
+                    
+                    const box = new THREE.Mesh(baseGeom, material);
+                    box.castShadow = true;
+                    box.receiveShadow = true;
+                    
+                    const stud = new THREE.Mesh(studGeom, material);
+                    stud.castShadow = true;
+                    stud.receiveShadow = true;
+
+                    brickGroup.add(box);
+                    brickGroup.add(stud);
+
+                    // Position
+                    brickGroup.position.copy(intersect.point).add(intersect.face.normal);
+                    brickGroup.position.divideScalar(BRICK_SIZE).floor().multiplyScalar(BRICK_SIZE).addScalar(BRICK_SIZE / 2);
+                    
+                    scene.add(brickGroup);
+                    
+                    // We add the BOX to the 'objects' array so raycaster hits it
+                    objects.push(box);
+                    bricks.push(brickGroup);
+
+                    // Slight bounce animation
+                    brickGroup.scale.set(0.1, 0.1, 0.1);
+                    animateBrickEntry(brickGroup);
+                }
+            }
+        }
+
+        function animateBrickEntry(group) {
+            let scale = 0.1;
+            function step() {
+                scale += 0.15;
+                if (scale >= 1) scale = 1;
+                group.scale.set(scale, scale, scale);
+                if (scale < 1) requestAnimationFrame(step);
+            }
+            step();
+        }
+
+        // --- UI Handling ---
+        const paletteDiv = document.getElementById('palette');
+        const btnBuild = document.getElementById('btn-build');
+        const btnDelete = document.getElementById('btn-delete');
+        const btnClear = document.getElementById('btn-clear');
+
+        // Create Color Buttons
+        COLORS.forEach(color => {
+            const btn = document.createElement('div');
+            btn.className = 'color-btn';
+            if(color === selectedColor) btn.classList.add('active');
+            btn.style.backgroundColor = '#' + color.toString(16).padStart(6, '0');
+            btn.onclick = () => {
+                selectedColor = color;
+                isDeleteMode = false;
+                updateUITools();
+                updatePaletteUI();
+            };
+            paletteDiv.appendChild(btn);
+        });
+
+        function updatePaletteUI() {
+            const btns = document.querySelectorAll('.color-btn');
+            btns.forEach((b, i) => {
+                if(COLORS[i] === selectedColor && !isDeleteMode) b.classList.add('active');
+                else b.classList.remove('active');
+            });
+        }
+
+        function updateUITools() {
+            if(isDeleteMode) {
+                btnDelete.classList.add('active');
+                btnBuild.classList.remove('active');
+                rollOverMesh.material.opacity = 0.8;
+            } else {
+                btnBuild.classList.add('active');
+                btnDelete.classList.remove('active');
+                rollOverMesh.material.opacity = 0.5;
+            }
+        }
+
+        btnBuild.onclick = () => {
+            isDeleteMode = false;
+            updateUITools();
+            updatePaletteUI();
+        };
+
+        btnDelete.onclick = () => {
+            isDeleteMode = true;
+            updateUITools();
+            updatePaletteUI();
+        };
+
+        btnClear.onclick = () => {
+            // Remove all bricks
+            bricks.forEach(b => scene.remove(b));
+            bricks.length = 0;
+            // Reset objects to just the plane
+            objects.length = 0;
+            objects.push(plane);
+        };
+
+        // --- Event Listeners ---
+        document.addEventListener('pointermove', onPointerMove);
+        document.addEventListener('pointerdown', onPointerDown);
+        window.addEventListener('resize', onWindowResize);
+        
+        document.addEventListener('keydown', (event) => {
+            if(event.key === 'Delete' || event.key === 'Backspace' || event.key === 'd') {
+                isDeleteMode = !isDeleteMode;
+                updateUITools();
+                updatePaletteUI();
+            }
+        });
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- Animation Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        // Start
+        document.getElementById('loading').style.opacity = 0;
+        animate();
+
+    </script>
+</body>
+</html>
